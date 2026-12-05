@@ -1,0 +1,2 @@
+# Empty changelog so spring-boot-starter-liquibase (pom-big.xml) can start
+databaseChangeLog: []

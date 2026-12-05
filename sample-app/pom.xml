@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+		 xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<parent>
+		<groupId>org.springframework.boot</groupId>
+		<artifactId>spring-boot-starter-parent</artifactId>
+		<version>4.2.0</version>
+		<relativePath/>
+	</parent>
+
+	<groupId>com.example</groupId>
+	<artifactId>spring-startup-tester-app</artifactId>
+	<version>1.0.0</version>
+
+	<properties>
+		<java.version>25</java.version>
+		<!-- Generated app size; override on the command line, e.g. -Dbench.entities=500.
+             The number of JPA repositories follows bench.entities. -->
+		<bench.entities>0</bench.entities>
+		<bench.rest>5000</bench.rest>
+		<bench.mvc>5000</bench.mvc>
+		<bench.jms>0</bench.jms>
+		<bench.kafka>0</bench.kafka>
+		<bench.scheduled>0</bench.scheduled>
+	</properties>
+
+	<dependencies>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-webmvc</artifactId>
+		</dependency>
+		<!-- JPA/H2 and Thymeleaf live in the "jpa" and "mvc" profiles (-Pjpa / -Pmvc). -->
+		<!--   kafka, jms etc commented -->
+	</dependencies>
+
+	<build>
+		<finalName>startup-tests</finalName>
+		<plugins>
+			<plugin>
+				<groupId>org.springframework.boot</groupId>
+				<artifactId>spring-boot-maven-plugin</artifactId>
+			</plugin>
+			<!-- Registers target/generated-sources/bench and target/generated-resources.
+                 The add-source execution runs before the generator below (same phase, declared first). -->
+			<plugin>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>build-helper-maven-plugin</artifactId>
+				<version>3.6.1</version>
+				<executions>
+					<execution>
+						<id>add-generated-sources</id>
+						<phase>generate-sources</phase>
+						<goals>
+							<goal>add-source</goal>
+						</goals>
+						<configuration>
+							<sources>
+								<source>${project.build.directory}/generated-sources/bench</source>
+							</sources>
+						</configuration>
+					</execution>
+					<execution>
+						<id>add-generated-resources</id>
+						<phase>generate-resources</phase>
+						<goals>
+							<goal>add-resource</goal>
+						</goals>
+						<configuration>
+							<resources>
+								<resource>
+									<directory>${project.build.directory}/generated-resources</directory>
+								</resource>
+							</resources>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+			<plugin>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>exec-maven-plugin</artifactId>
+				<version>3.5.0</version>
+				<executions>
+					<execution>
+						<id>generate-big-app</id>
+						<phase>generate-sources</phase>
+						<goals>
+							<goal>exec</goal>
+						</goals>
+						<configuration>
+							<executable>java</executable>
+							<arguments>
+								<argument>${project.basedir}/../scripts/GenerateBenchApp.java</argument>
+								<argument>--out-java</argument>
+								<argument>${project.build.directory}/generated-sources/bench</argument>
+								<argument>--out-resources</argument>
+								<argument>${project.build.directory}/generated-resources</argument>
+								<argument>--entities</argument>
+								<argument>${bench.entities}</argument>
+								<argument>--rest</argument>
+								<argument>${bench.rest}</argument>
+								<argument>--mvc</argument>
+								<argument>${bench.mvc}</argument>
+								<argument>--jms</argument>
+								<argument>${bench.jms}</argument>
+								<argument>--kafka</argument>
+								<argument>${bench.kafka}</argument>
+								<argument>--scheduled</argument>
+								<argument>${bench.scheduled}</argument>
+							</arguments>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
+	</build>
+
+	<profiles>
+		<!-- Entity-backed configs (entities greater than 0) need JPA + H2. -->
+		<profile>
+			<id>jpa</id>
+			<dependencies>
+				<dependency>
+					<groupId>org.springframework.boot</groupId>
+					<artifactId>spring-boot-starter-data-jpa</artifactId>
+				</dependency>
+				<dependency>
+					<groupId>com.h2database</groupId>
+					<artifactId>h2</artifactId>
+					<scope>runtime</scope>
+				</dependency>
+			</dependencies>
+		</profile>
+		<!-- MVC view rendering (mvc greater than 0) needs Thymeleaf. -->
+		<profile>
+			<id>mvc</id>
+			<dependencies>
+				<dependency>
+					<groupId>org.springframework.boot</groupId>
+					<artifactId>spring-boot-starter-thymeleaf</artifactId>
+				</dependency>
+			</dependencies>
+		</profile>
+	</profiles>
+
+</project>

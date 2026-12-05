@@ -1,0 +1,9 @@
+work/
+results/
+sample-app/target/
+*.jfr
+.DS_Store
+.idea/
+.profileconfig.json
+pure-java-app/
+*.iml
