@@ -17,13 +17,15 @@
 	<properties>
 		<java.version>25</java.version>
 		<!-- Generated app size; override on the command line, e.g. -Dbench.entities=500.
-             The number of JPA repositories follows bench.entities. -->
+             The number of JPA entities/repositories follows bench.entities, independent of bench.services. -->
 		<bench.entities>0</bench.entities>
 		<bench.rest>5000</bench.rest>
 		<bench.mvc>5000</bench.mvc>
 		<bench.jms>0</bench.jms>
 		<bench.kafka>0</bench.kafka>
 		<bench.scheduled>0</bench.scheduled>
+		<!-- "auto": one service per entity (or per consumer slot when entities=0). -->
+		<bench.services>auto</bench.services>
 	</properties>
 
 	<dependencies>
@@ -108,6 +110,8 @@
 								<argument>${bench.kafka}</argument>
 								<argument>--scheduled</argument>
 								<argument>${bench.scheduled}</argument>
+								<argument>--services</argument>
+								<argument>${bench.services}</argument>
 							</arguments>
 						</configuration>
 					</execution>
