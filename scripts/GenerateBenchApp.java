@@ -26,16 +26,22 @@ import java.util.stream.Stream;
  * and services are still emitted for each consumer slot (returning empty
  * values) so the controllers/listeners have something to wire to.
  *
- * <p>{@code --services N} overrides the derived service count, which makes it
- * possible to generate only service classes by zeroing all consumers:
+ * <p>{@code --entities N} always generates exactly N entities and N
+ * repositories, independent of the service count. {@code --services M}
+ * generates M services: services {@code 1..min(M, N)} are backed by the
+ * matching repository, services beyond the entity range return empty values.
+ * Repositories without a service are still registered as beans. Consumers
+ * (controllers/listeners) are distributed over the services round-robin.
+ *
+ * <p>Without {@code --services} (or with {@code --services auto}) the count is derived: one service per entity,
+ * or one per consumer slot when there are no entities. Generating only
+ * service classes is possible by zeroing all consumers:
  * <pre>
  * java GenerateBenchApp.java --out-java target/generated-sources/bench \
  *     --out-resources target/generated-resources --entities 0 --rest 0 \
  *     --mvc 0 --jms 0 --kafka 0 --scheduled 0 --services 2000
  * </pre>
- * The explicit count must cover the requested entities/consumers. Services
- * beyond the entity range (only possible when they are explicitly requested)
- * are emitted without a repository, returning empty values.
+ * At least one service is required when any consumer is requested.
  *
  * <p>Usage:
  * <pre>
@@ -59,8 +65,9 @@ public final class GenerateBenchApp {
 		int jms = intOption(options, "--jms", 0);
 		int kafka = intOption(options, "--kafka", 0);
 		int scheduled = intOption(options, "--scheduled", 0);
-		boolean explicitServices = options.containsKey("--services");
-		int services = intOption(options, "--services", 0);
+		boolean explicitServices = options.containsKey("--services")
+				&& !"auto".equals(options.get("--services"));
+		int services = explicitServices ? intOption(options, "--services", 0) : 0;
 		Path javaOut = Path.of(required(options, "--out-java"));
 		Path resourcesOut = Path.of(required(options, "--out-resources"));
 		validate(entities, rest, mvc, jms, kafka, scheduled);
@@ -68,11 +75,10 @@ public final class GenerateBenchApp {
 			throw new IllegalArgumentException("--services must not be negative");
 		}
 
-		int requiredServices = computeServiceCount(entities, rest, mvc, jms, kafka);
-		int serviceCount = explicitServices ? services : requiredServices;
-		if (explicitServices && serviceCount < requiredServices) {
-			throw new IllegalArgumentException("--services " + serviceCount + " is too small: at least "
-					+ requiredServices + " services are required by the requested entities/consumers");
+		int serviceCount = explicitServices ? services : computeServiceCount(entities, rest, mvc, jms, kafka);
+		if (serviceCount == 0 && (rest + mvc + jms + kafka) > 0) {
+			throw new IllegalArgumentException(
+					"--services 0 is not allowed when controllers/listeners are requested");
 		}
 
 		reset(javaOut, "target/generated-sources/bench");
@@ -82,41 +88,39 @@ public final class GenerateBenchApp {
 		Path templatesRoot = resourcesOut.resolve("templates/generated");
 		Files.createDirectories(templatesRoot);
 
-		// Services are always emitted (one per slot). Slots backed by an entity
-		// also get the entity and the repository; slots beyond the entity range
-		// (only possible with --entities 0 or an explicit --services count) use
-		// the empty-value service.
+		// Entities and repositories are emitted 1:1, independent of services.
+		for (int i = 1; i <= entities; i++) {
+			String n = number(i);
+			write(javaRoot.resolve("entity/BenchEntity" + n + ".java"), entity(n));
+			write(javaRoot.resolve("repository/BenchEntity" + n + "Repository.java"), repository(n));
+		}
+		// Services backed by an entity use its repository; services beyond the
+		// entity range use the empty-value service.
 		for (int i = 1; i <= serviceCount; i++) {
 			String n = number(i);
-			if (i <= entities) {
-				write(javaRoot.resolve("entity/BenchEntity" + n + ".java"), entity(n));
-				write(javaRoot.resolve("repository/BenchEntity" + n + "Repository.java"), repository(n));
-				write(javaRoot.resolve("service/BenchEntity" + n + "Service.java"), service(n));
-			}
-			else {
-				write(javaRoot.resolve("service/BenchEntity" + n + "Service.java"), serviceWithoutEntity(n));
-			}
+			write(javaRoot.resolve("service/BenchEntity" + n + "Service.java"),
+					(i <= entities) ? service(n) : serviceWithoutEntity(n));
 		}
 		for (int i = 1; i <= rest; i++) {
 			String n = number(i);
-			int svc = entityIndex(i, entities);
-			write(javaRoot.resolve("rest/BenchRest" + n + "Controller.java"), restController(n, svc, entities));
+			int svc = serviceIndex(i, serviceCount);
+			write(javaRoot.resolve("rest/BenchRest" + n + "Controller.java"), restController(n, svc, svc <= entities));
 		}
 		for (int i = 1; i <= mvc; i++) {
 			String n = number(i);
-			int svc = entityIndex(i, entities);
-			write(javaRoot.resolve("mvc/BenchMvc" + n + "Controller.java"), mvcController(n, svc, entities));
+			int svc = serviceIndex(i, serviceCount);
+			write(javaRoot.resolve("mvc/BenchMvc" + n + "Controller.java"), mvcController(n, svc, svc <= entities));
 			write(templatesRoot.resolve("mvc-" + n + ".html"), template(n));
 		}
 		for (int i = 1; i <= jms; i++) {
 			String n = number(i);
-			int svc = entityIndex(i, entities);
-			write(javaRoot.resolve("jms/BenchJms" + n + "Listener.java"), jmsListener(n, svc, entities));
+			int svc = serviceIndex(i, serviceCount);
+			write(javaRoot.resolve("jms/BenchJms" + n + "Listener.java"), jmsListener(n, svc, svc <= entities));
 		}
 		for (int i = 1; i <= kafka; i++) {
 			String n = number(i);
-			int svc = entityIndex(i, entities);
-			write(javaRoot.resolve("kafka/BenchKafka" + n + "Listener.java"), kafkaListener(n, svc, entities));
+			int svc = serviceIndex(i, serviceCount);
+			write(javaRoot.resolve("kafka/BenchKafka" + n + "Listener.java"), kafkaListener(n, svc, svc <= entities));
 		}
 		for (int i = 1; i <= scheduled; i++) {
 			String n = number(i);
@@ -148,19 +152,11 @@ public final class GenerateBenchApp {
 	}
 
 	/**
-	 * Returns the index of the resource (service / entity) that the consumer at
-	 * {@code index} should use.
-	 *
-	 * <p>When entities exist this is the existing modulo mapping into
-	 * {@code 1..entities}. When no entities exist it is a 1:1 mapping, and a
-	 * service is guaranteed to be emitted for every consumer index (see
-	 * {@link #computeServiceCount}).
+	 * Returns the index of the service that the consumer at {@code index}
+	 * should use: a round-robin mapping into {@code 1..services}.
 	 */
-	private static int entityIndex(int index, int entities) {
-		if (entities <= 0) {
-			return index;
-		}
-		return ((index - 1) % entities) + 1;
+	private static int serviceIndex(int index, int services) {
+		return ((index - 1) % services) + 1;
 	}
 
 	private static String number(int index) {
@@ -398,8 +394,8 @@ public final class GenerateBenchApp {
 	}
 
 	/**
-	 * Service used when no entity exists for this slot (emitted when
-	 * {@code --entities 0}). Returns empty values so the controllers/listeners
+	 * Service used when no entity exists for this slot (services beyond the
+	 * entity range). Returns empty values so the controllers/listeners
 	 * still have something to inject and call.
 	 */
 	private static String serviceWithoutEntity(String n) {
@@ -437,9 +433,9 @@ public final class GenerateBenchApp {
 				""".formatted(n);
 	}
 
-	private static String restController(String n, int serviceIndex, int entities) {
-		if (entities == 0) {
-			return restControllerEmpty(number(serviceIndex));
+	private static String restController(String n, int serviceIndex, boolean entityBacked) {
+		if (!entityBacked) {
+			return restControllerEmpty(n, number(serviceIndex));
 		}
 		String s = number(serviceIndex);
 		return """
@@ -485,13 +481,13 @@ public final class GenerateBenchApp {
 	 * {@code --entities 0}). The service is the boundary; it returns empty
 	 * results so the controller compiles unchanged.
 	 */
-	private static String restControllerEmpty(String s) {
+	private static String restControllerEmpty(String n, String s) {
 		return """
 				package com.example.startup.generated.rest;
 
 				import java.util.List;
 
-				import com.example.startup.generated.service.BenchEntity%1$sService;
+				import com.example.startup.generated.service.BenchEntity%2$sService;
 				import org.springframework.http.ResponseEntity;
 				import org.springframework.web.bind.annotation.GetMapping;
 				import org.springframework.web.bind.annotation.PathVariable;
@@ -502,9 +498,9 @@ public final class GenerateBenchApp {
 				@RequestMapping("/api/bench-%1$s")
 				public class BenchRest%1$sController {
 
-					private final BenchEntity%1$sService service;
+					private final BenchEntity%2$sService service;
 
-					public BenchRest%1$sController(BenchEntity%1$sService service) {
+					public BenchRest%1$sController(BenchEntity%2$sService service) {
 						this.service = service;
 					}
 
@@ -520,12 +516,12 @@ public final class GenerateBenchApp {
 					}
 
 				}
-				""".formatted(s);
+				""".formatted(n, s);
 	}
 
-	private static String mvcController(String n, int serviceIndex, int entities) {
-		if (entities == 0) {
-			return mvcControllerEmpty(number(serviceIndex));
+	private static String mvcController(String n, int serviceIndex, boolean entityBacked) {
+		if (!entityBacked) {
+			return mvcControllerEmpty(n, number(serviceIndex));
 		}
 		String s = number(serviceIndex);
 		return """
@@ -561,11 +557,11 @@ public final class GenerateBenchApp {
 				""".formatted(n, s);
 	}
 
-	private static String mvcControllerEmpty(String s) {
+	private static String mvcControllerEmpty(String n, String s) {
 		return """
 				package com.example.startup.generated.mvc;
 
-				import com.example.startup.generated.service.BenchEntity%1$sService;
+				import com.example.startup.generated.service.BenchEntity%2$sService;
 				import org.springframework.stereotype.Controller;
 				import org.springframework.ui.Model;
 				import org.springframework.web.bind.annotation.GetMapping;
@@ -576,9 +572,9 @@ public final class GenerateBenchApp {
 				@RequestMapping("/mvc/bench-%1$s")
 				public class BenchMvc%1$sController {
 
-					private final BenchEntity%1$sService service;
+					private final BenchEntity%2$sService service;
 
-					public BenchMvc%1$sController(BenchEntity%1$sService service) {
+					public BenchMvc%1$sController(BenchEntity%2$sService service) {
 						this.service = service;
 					}
 
@@ -591,12 +587,12 @@ public final class GenerateBenchApp {
 					}
 
 				}
-				""".formatted(s);
+				""".formatted(n, s);
 	}
 
-	private static String jmsListener(String n, int serviceIndex, int entities) {
-		if (entities == 0) {
-			return jmsListenerEmpty(number(serviceIndex));
+	private static String jmsListener(String n, int serviceIndex, boolean entityBacked) {
+		if (!entityBacked) {
+			return jmsListenerEmpty(n, number(serviceIndex));
 		}
 		String s = number(serviceIndex);
 		return """
@@ -624,20 +620,20 @@ public final class GenerateBenchApp {
 				""".formatted(n, s);
 	}
 
-	private static String jmsListenerEmpty(String s) {
+	private static String jmsListenerEmpty(String n, String s) {
 		return """
 				package com.example.startup.generated.jms;
 
-				import com.example.startup.generated.service.BenchEntity%1$sService;
+				import com.example.startup.generated.service.BenchEntity%2$sService;
 				import org.springframework.jms.annotation.JmsListener;
 				import org.springframework.stereotype.Component;
 
 				@Component
 				public class BenchJms%1$sListener {
 
-					private final BenchEntity%1$sService service;
+					private final BenchEntity%2$sService service;
 
-					public BenchJms%1$sListener(BenchEntity%1$sService service) {
+					public BenchJms%1$sListener(BenchEntity%2$sService service) {
 						this.service = service;
 					}
 
@@ -647,12 +643,12 @@ public final class GenerateBenchApp {
 					}
 
 				}
-				""".formatted(s);
+				""".formatted(n, s);
 	}
 
-	private static String kafkaListener(String n, int serviceIndex, int entities) {
-		if (entities == 0) {
-			return kafkaListenerEmpty(number(serviceIndex));
+	private static String kafkaListener(String n, int serviceIndex, boolean entityBacked) {
+		if (!entityBacked) {
+			return kafkaListenerEmpty(n, number(serviceIndex));
 		}
 		String s = number(serviceIndex);
 		return """
@@ -680,20 +676,20 @@ public final class GenerateBenchApp {
 				""".formatted(n, s);
 	}
 
-	private static String kafkaListenerEmpty(String s) {
+	private static String kafkaListenerEmpty(String n, String s) {
 		return """
 				package com.example.startup.generated.kafka;
 
-				import com.example.startup.generated.service.BenchEntity%1$sService;
+				import com.example.startup.generated.service.BenchEntity%2$sService;
 				import org.springframework.kafka.annotation.KafkaListener;
 				import org.springframework.stereotype.Component;
 
 				@Component
 				public class BenchKafka%1$sListener {
 
-					private final BenchEntity%1$sService service;
+					private final BenchEntity%2$sService service;
 
-					public BenchKafka%1$sListener(BenchEntity%1$sService service) {
+					public BenchKafka%1$sListener(BenchEntity%2$sService service) {
 						this.service = service;
 					}
 
@@ -703,7 +699,7 @@ public final class GenerateBenchApp {
 					}
 
 				}
-				""".formatted(s);
+				""".formatted(n, s);
 	}
 
 	private static String scheduledTask(String n) {
