@@ -26,12 +26,16 @@ import java.util.stream.Stream;
  * and services are still emitted for each consumer slot (returning empty
  * values) so the controllers/listeners have something to wire to.
  *
- * <p>{@code --entities N} always generates exactly N entities and N
- * repositories, independent of the service count. {@code --services M}
- * generates M services: services {@code 1..min(M, N)} are backed by the
- * matching repository, services beyond the entity range return empty values.
- * Repositories without a service are still registered as beans. Consumers
+ * <p>{@code --entities N} always generates exactly N entities and, unless
+ * {@code --repositories} says otherwise, N repositories, independent of the
+ * service count. {@code --repositories R} generates R repositories (0..N);
+ * services {@code 1..min(M, N, R)} are backed by the matching repository,
+ * services beyond the repository range return empty values. Repositories
+ * without a service are still registered as beans. Consumers
  * (controllers/listeners) are distributed over the services round-robin.
+ *
+ * <p>{@code bench-entities.txt} in the resources output lists the generated
+ * entity class names, for harnesses that load them without component scanning.
  *
  * <p>Without {@code --services} (or with {@code --services auto}) the count is derived: one service per entity,
  * or one per consumer slot when there are no entities. Generating only
@@ -60,6 +64,7 @@ public final class GenerateBenchApp {
 	public static void main(String[] args) throws IOException {
 		Map<String, String> options = parseOptions(args);
 		int entities = intOption(options, "--entities", 0);
+		int repositories = intOption(options, "--repositories", entities);
 		int rest = intOption(options, "--rest", 200);
 		int mvc = intOption(options, "--mvc", 200);
 		int jms = intOption(options, "--jms", 0);
@@ -70,7 +75,7 @@ public final class GenerateBenchApp {
 		int services = explicitServices ? intOption(options, "--services", 0) : 0;
 		Path javaOut = Path.of(required(options, "--out-java"));
 		Path resourcesOut = Path.of(required(options, "--out-resources"));
-		validate(entities, rest, mvc, jms, kafka, scheduled);
+		validate(entities, repositories, rest, mvc, jms, kafka, scheduled);
 		if (explicitServices && services < 0) {
 			throw new IllegalArgumentException("--services must not be negative");
 		}
@@ -88,39 +93,44 @@ public final class GenerateBenchApp {
 		Path templatesRoot = resourcesOut.resolve("templates/generated");
 		Files.createDirectories(templatesRoot);
 
-		// Entities and repositories are emitted 1:1, independent of services.
+		// Entities are always emitted; repositories only up to --repositories.
 		for (int i = 1; i <= entities; i++) {
 			String n = number(i);
 			write(javaRoot.resolve("entity/BenchEntity" + n + ".java"), entity(n));
-			write(javaRoot.resolve("repository/BenchEntity" + n + "Repository.java"), repository(n));
+			if (i <= repositories) {
+				write(javaRoot.resolve("repository/BenchEntity" + n + "Repository.java"), repository(n));
+			}
 		}
-		// Services backed by an entity use its repository; services beyond the
-		// entity range use the empty-value service.
+		// Services with a repository use it; the others use the empty-value service.
 		for (int i = 1; i <= serviceCount; i++) {
 			String n = number(i);
 			write(javaRoot.resolve("service/BenchEntity" + n + "Service.java"),
-					(i <= entities) ? service(n) : serviceWithoutEntity(n));
+					repositoryBacked(i, entities, repositories) ? service(n) : serviceWithoutEntity(n));
 		}
 		for (int i = 1; i <= rest; i++) {
 			String n = number(i);
 			int svc = serviceIndex(i, serviceCount);
-			write(javaRoot.resolve("rest/BenchRest" + n + "Controller.java"), restController(n, svc, svc <= entities));
+			boolean entityBacked = repositoryBacked(svc, entities, repositories);
+			write(javaRoot.resolve("rest/BenchRest" + n + "Controller.java"), restController(n, svc, entityBacked));
 		}
 		for (int i = 1; i <= mvc; i++) {
 			String n = number(i);
 			int svc = serviceIndex(i, serviceCount);
-			write(javaRoot.resolve("mvc/BenchMvc" + n + "Controller.java"), mvcController(n, svc, svc <= entities));
+			boolean entityBacked = repositoryBacked(svc, entities, repositories);
+			write(javaRoot.resolve("mvc/BenchMvc" + n + "Controller.java"), mvcController(n, svc, entityBacked));
 			write(templatesRoot.resolve("mvc-" + n + ".html"), template(n));
 		}
 		for (int i = 1; i <= jms; i++) {
 			String n = number(i);
 			int svc = serviceIndex(i, serviceCount);
-			write(javaRoot.resolve("jms/BenchJms" + n + "Listener.java"), jmsListener(n, svc, svc <= entities));
+			boolean entityBacked = repositoryBacked(svc, entities, repositories);
+			write(javaRoot.resolve("jms/BenchJms" + n + "Listener.java"), jmsListener(n, svc, entityBacked));
 		}
 		for (int i = 1; i <= kafka; i++) {
 			String n = number(i);
 			int svc = serviceIndex(i, serviceCount);
-			write(javaRoot.resolve("kafka/BenchKafka" + n + "Listener.java"), kafkaListener(n, svc, svc <= entities));
+			boolean entityBacked = repositoryBacked(svc, entities, repositories);
+			write(javaRoot.resolve("kafka/BenchKafka" + n + "Listener.java"), kafkaListener(n, svc, entityBacked));
 		}
 		for (int i = 1; i <= scheduled; i++) {
 			String n = number(i);
@@ -131,11 +141,19 @@ public final class GenerateBenchApp {
 		}
 
 		write(resourcesOut.resolve("bench-app.properties"),
-				properties(entities, serviceCount, rest, mvc, jms, kafka, scheduled));
+				properties(entities, repositories, serviceCount, rest, mvc, jms, kafka, scheduled));
+		write(resourcesOut.resolve("bench-entities.txt"), entityClassNames(entities));
 		System.out.printf("Generated big app: %d entities, %d repositories, %d services, "
 						+ "%d REST controllers, %d MVC controllers, %d JMS listeners, %d Kafka listeners, "
 						+ "%d scheduled tasks%n",
-				entities, entities, serviceCount, rest, mvc, jms, kafka, scheduled);
+				entities, repositories, serviceCount, rest, mvc, jms, kafka, scheduled);
+	}
+
+	/**
+	 * Whether the service at {@code index} has an entity and a repository to use.
+	 */
+	private static boolean repositoryBacked(int index, int entities, int repositories) {
+		return index <= entities && index <= repositories;
 	}
 
 	/**
@@ -163,13 +181,17 @@ public final class GenerateBenchApp {
 		return String.format("%04d", index);
 	}
 
-	private static void validate(int entities, int rest, int mvc, int jms, int kafka, int scheduled) {
-		int[] counts = { entities, rest, mvc, jms, kafka, scheduled };
-		String[] names = { "entities", "rest", "mvc", "jms", "kafka", "scheduled" };
+	private static void validate(int entities, int repositories, int rest, int mvc, int jms, int kafka,
+								 int scheduled) {
+		int[] counts = { entities, repositories, rest, mvc, jms, kafka, scheduled };
+		String[] names = { "entities", "repositories", "rest", "mvc", "jms", "kafka", "scheduled" };
 		for (int i = 0; i < counts.length; i++) {
 			if (counts[i] < 0) {
 				throw new IllegalArgumentException("--" + names[i] + " must not be negative");
 			}
+		}
+		if (repositories > entities) {
+			throw new IllegalArgumentException("--repositories must not exceed --entities");
 		}
 		// NOTE: --entities 0 is allowed. Controllers/listeners are wired to
 		// services that return empty values instead of to a repository.
@@ -229,11 +251,11 @@ public final class GenerateBenchApp {
 		Files.writeString(file, content);
 	}
 
-	private static String properties(int entities, int services, int rest, int mvc, int jms, int kafka,
-									 int scheduled) {
+	private static String properties(int entities, int repositories, int services, int rest, int mvc, int jms,
+									 int kafka, int scheduled) {
 		StringBuilder properties = new StringBuilder();
 		properties.append("bench.summary=entities=").append(entities)
-				.append(",repositories=").append(entities)
+				.append(",repositories=").append(repositories)
 				.append(",services=").append(services)
 				.append(",restControllers=").append(rest)
 				.append(",mvcControllers=").append(mvc)
@@ -252,6 +274,17 @@ public final class GenerateBenchApp {
 			properties.append('\n');
 		}
 		return properties.toString();
+	}
+
+	/**
+	 * One generated entity class name per line; empty when no entities exist.
+	 */
+	private static String entityClassNames(int entities) {
+		StringBuilder names = new StringBuilder();
+		for (int i = 1; i <= entities; i++) {
+			names.append(PACKAGE).append(".entity.BenchEntity").append(number(i)).append('\n');
+		}
+		return names.toString();
 	}
 
 	private static String entity(String n) {
